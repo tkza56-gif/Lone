@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="th">
 <head>
-<script>window.__BUILD__='finnote-v32-20261124c';</script>
+<script>window.__BUILD__='finnote-v33-20261201a';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>FinNote</title>
@@ -10993,6 +10993,24 @@ function chitDate(g, period) {
   const day = chitDayOf(g, y, m);
   return day + ' ' + THAI_MON[m - 1] + ' ' + (y + 543);
 }
+/* งวดของเจ้ามือ (ปกติงวด 1) เป็นของเจ้ามือเสมอ คนแรกที่เปียคือมือถัดไป
+   ถ้าข้อมูลเก่ามีคนเปียทับงวดเจ้ามือ: เลื่อนคนเปียตั้งแต่งวดนั้นไป +1 (คนถัดไปเลื่อนตาม) */
+function fixChitDealerPeriod(g) {
+  if (!g || !Array.isArray(g.members)) return g;
+  const dealer = g.members.find(m => m && m.dealer);
+  if (!dealer) return g;
+  const N = g.members.length;
+  const dp = Number(dealer.wonPeriod) || 1;
+  const clash = g.members.some(m => m && !m.dealer && Number(m.wonPeriod) === dp);
+  if (!clash && dealer.wonPeriod === dp) return g;
+  let members = g.members.map(m => m.dealer ? { ...m, wonPeriod: dp } : m);
+  if (clash) {
+    const maxWon = Math.max(...members.filter(m => !m.dealer && m.wonPeriod != null).map(m => Number(m.wonPeriod)));
+    if (maxWon + 1 > N) return { ...g, members };
+    members = members.map(m => (!m.dealer && m.wonPeriod != null && Number(m.wonPeriod) >= dp) ? { ...m, wonPeriod: Number(m.wonPeriod) + 1 } : m);
+  }
+  return { ...g, members };
+}
 function chitDue(g, period, m) {
   let amt = g.perHead;
   if (m.wonPeriod != null && m.wonPeriod < period && !m.dealer) amt += m.bid || 0;
@@ -11851,7 +11869,8 @@ function ChitView({
   };
   const setWinner = (p, mid) => {
     const members = (g.members || []).map(m => {
-      if (m.id === mid) return { ...m, wonPeriod: p };
+      if (m.dealer) return m;
+      if (mid && m.id === mid) return { ...m, wonPeriod: p };
       return m.wonPeriod === p ? { ...m, wonPeriod: null } : m;
     });
     saveGroup({ ...g, members });
@@ -12048,22 +12067,31 @@ function ChitView({
         }
       })
     ),
-    React.createElement("div", { className: "chit-bidbar-r" },
-      React.createElement("label", { className: "chit-bidbar-l" }, "คนเปีย"),
-      React.createElement("select", {
-        className: inputCls + ' chit-bidbar-f',
-        value: winner.id || '',
-        onChange: e => setWinner(per, e.target.value)
-      }, (g.members || []).map(m => React.createElement("option", { key: m.id, value: m.id }, m.name + (m.dealer ? ' (เจ้ามือ)' : ''))))
-    ),
+    (() => {
+      const dealerM = (g.members || []).find(m => m.dealer);
+      const dealerPer = dealerM ? (Number(dealerM.wonPeriod) || 1) : 0;
+      if (dealerM && per === dealerPer) return React.createElement("div", { className: "chit-bidbar-n", style: { fontSize: 13, margin: '2px 0 4px' } },
+        React.createElement("b", null, "งวดนี้เจ้ามือ (" + dealerM.name + ") รับเงิน"), " · ไม่มีการเปีย · คนแรกที่เปียคือมือที่ " + (dealerPer + 1) + " (งวด " + (dealerPer + 1) + ") และเริ่มจ่ายดอกงวด " + (dealerPer + 2));
+      const recW = (g.members || []).find(m => m.wonPeriod === per && !m.dealer);
+      return React.createElement(React.Fragment, null,
+        React.createElement("div", { className: "chit-bidbar-r" },
+          React.createElement("label", { className: "chit-bidbar-l" }, "คนเปีย"),
+          React.createElement("select", {
+            className: inputCls + ' chit-bidbar-f',
+            value: recW ? recW.id : '',
+            onChange: e => setWinner(per, e.target.value)
+          }, React.createElement("option", { value: '' }, "— ยังไม่มีคนเปีย —"),
+            (g.members || []).filter(m => !m.dealer && (m.wonPeriod == null || m.wonPeriod === per)).map(m => React.createElement("option", { key: m.id, value: m.id }, m.name)))),
+        recW ? React.createElement("div", { className: "chit-bidbar-n", style: { marginBottom: 6 } }, recW.name + " = มือที่ " + per + " · รับเงินงวด " + per + " · เริ่มจ่ายดอกงวด " + (per + 1) + (per + 1 > (g.members || []).length ? " (ไม่มี เพราะเป็นงวดสุดท้าย)" : "")) : null);
+    })(),
     React.createElement("div", { className: "chit-bidbar-r" },
       React.createElement("label", { className: "chit-bidbar-l" }, "ดอก"),
       React.createElement("input", {
         className: inputCls + ' chit-bidbar-f',
         inputMode: "numeric",
         placeholder: g.minBid ? "ขั้นต่ำ " + fmtMoney(g.minBid) : "0",
-        disabled: !!winner.dealer,
-        value: winner.dealer ? '' : numShow(winner.bid),
+        disabled: !!winner.dealer || winner.wonPeriod !== per,
+        value: winner.dealer || winner.wonPeriod !== per ? '' : numShow(winner.bid),
         onChange: e => setBid(winner.id, +numClean(e.target.value, false) || 0)
       }),
       React.createElement("span", { className: "chit-bidbar-u" }, "฿")
@@ -12443,8 +12471,9 @@ function ChitEditModal({
     length: N
   }, (_, k) => React.createElement("option", {
     key: k,
-    value: k + 1
-  }, "\u0e40\u0e1b\u0e35\u0e22\u0e21\u0e37\u0e2d " + (k + 1))))))), React.createElement(GhostBtn, {
+    value: k + 1,
+    disabled: !m.dealer && (() => { const d = g.members.find(x => x.dealer); return !!d && (k + 1) === (Number(d.wonPeriod) || 1); })()
+  }, "\u0e40\u0e1b\u0e35\u0e22\u0e21\u0e37\u0e2d " + (k + 1) + ((() => { const d = g.members.find(x => x.dealer); return !m.dealer && d && (k + 1) === (Number(d.wonPeriod) || 1) ? " (งวดเจ้ามือ)" : ""; })()))))))), React.createElement(GhostBtn, {
     className: "w-full",
     onClick: () => setG(p => ({
       ...p,
@@ -12725,6 +12754,7 @@ function migrateData(d) {
   if (!Array.isArray(out.transactions)) out.transactions = [];
   if (!Array.isArray(out.audit)) out.audit = [];
   if (!Array.isArray(out.bills)) out.bills = [];
+  out.chits = (out.chits || []).map(fixChitDealerPeriod);
   /* v3: payments ของเงินกู้ต้องเป็น object คีย์ด้วยเดือน (YYYY-MM)
      ข้อมูลเก่าบางชุดถูกเขียนเป็น array โดย applyTxEffect รุ่นก่อน — แปลงกลับให้ถูกรูปแบบ */
   out.debtors = out.debtors.map(db => {
